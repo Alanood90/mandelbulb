@@ -1,0 +1,402 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Mandelbulb · Shader</title>
+
+<style>
+  :root {
+    --bg: #000;
+    padding-top: env(safe-area-inset-top,0px);
+    padding-bottom: env(safe-area-inset-bottom,0px);
+  }
+
+  * {
+    box-sizing: border-box;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  html, body {
+    margin: 0;
+    height: 100%;
+    width: 100%;
+    background: var(--bg);
+    overflow: hidden;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    user-select: none;
+  }
+
+  #app {
+    display: flex;
+    width: 100%;
+    height: 100%;
+  }
+
+  #stage {
+    position: relative;
+    flex: 1;
+    width: 100%;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+
+  #label {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 5%;
+    text-align: center;
+    color: rgba(255,255,255,0.65);
+    font-size: 12px;
+    letter-spacing: 0.34em;
+    text-transform: uppercase;
+    pointer-events: none;
+  }
+</style>
+</head>
+
+<body>
+
+<div id="app">
+  <div id="stage">
+    <canvas id="c"></canvas>
+    <div id="label"></div>
+  </div>
+</div>
+
+<script id="fs" type="x-shader/x-fragment">
+precision highp float;
+
+uniform vec2 uRes;
+uniform float uT, uS, uScene;
+
+mat2 rot(float a){
+  float c=cos(a), s=sin(a);
+  return mat2(c,-s,s,c);
+}
+
+float hash3(vec3 p){
+  p=fract(p*0.3183099+.1);
+  p*=17.;
+  return fract(p.x*p.y*p.z*(p.x+p.y+p.z));
+}
+
+float hash2(vec2 p){
+  return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);
+}
+
+float noise(vec2 p){
+  vec2 i=floor(p), f=fract(p);
+  f=f*f*(3.-2.*f);
+  return mix(
+    mix(hash2(i),hash2(i+vec2(1,0)),f.x),
+    mix(hash2(i+vec2(0,1)),hash2(i+vec2(1,1)),f.x),
+    f.y
+  );
+}
+
+float fbm(vec2 p){
+  float a=.5, s=0.;
+  for(int i=0;i<5;i++){
+    s+=a*noise(p);
+    p=p*2.02+vec2(1.7,9.2);
+    a*=.5;
+  }
+  return s;
+}
+
+vec3 stars(vec3 d){
+  vec3 g=floor(d*230.);
+  float h=hash3(g);
+  float s=step(.9968,h);
+  vec3 f=fract(d*230.)-.5;
+  return vec3(s*smoothstep(.5,.0,length(f))*(.5+.5*hash3(g+3.)))*vec3(.85,.92,1.);
+}
+
+vec3 camRay(vec3 ro, vec2 uv, float fl){
+  vec3 fw=normalize(-ro);
+  vec3 rt=normalize(cross(fw,vec3(0,1,0)));
+  vec3 up=cross(rt,fw);
+  return normalize(fw*fl+rt*uv.x+up*uv.y);
+}
+
+// ---------------- 2. MANDELBULB ----------------
+
+float mbDE(vec3 p, out vec4 trap){
+  vec3 z=p;
+  float dr=1., r=0.;
+  float pw=7.+1.2*sin(uT*.6);
+
+  trap=vec4(abs(z),dot(z,z));
+
+  for(int i=0;i<7;i++){
+    r=length(z);
+    if(r>2.) break;
+
+    float th=acos(z.z/r)*pw;
+    float ph=atan(z.y,z.x)*pw;
+
+    dr=pow(r,pw-1.)*pw*dr+1.;
+
+    z=pow(r,pw)*vec3(
+      sin(th)*cos(ph),
+      sin(th)*sin(ph),
+      cos(th)
+    )+p;
+
+    trap=min(trap,vec4(abs(z),dot(z,z)));
+  }
+
+  return .5*log(r)*r/dr;
+}
+
+float de(vec3 p){
+  vec4 t;
+  return mbDE(p,t);
+}
+
+vec3 mandel(vec2 uv){
+  float a=uT*.4;
+  float z0=1.35-.35*smoothstep(0.,1.2,uS);
+
+  vec3 ro=vec3(
+    sin(a)*2.5*z0,
+    .7*z0,
+    cos(a)*2.5*z0
+  );
+
+  vec3 rd=camRay(ro,uv*.8,1.7);
+
+  float t=0., steps=0.;
+  bool hit=false;
+  vec4 tr;
+
+  for(int i=0;i<90;i++){
+    float d=mbDE(ro+rd*t,tr);
+
+    if(d<.0007*t){
+      hit=true;
+      steps=float(i);
+      break;
+    }
+
+    t+=d;
+    if(t>6.) break;
+  }
+
+  vec3 col=vec3(.015,.02,.04)+vec3(.05,.03,.09)*(1.-length(uv)*.6);
+
+  if(hit){
+    vec3 p=ro+rd*t;
+    vec2 e=vec2(1.,-1.)*.0006*t;
+
+    vec3 n=normalize(
+      e.xyy*de(p+e.xyy)+
+      e.yyx*de(p+e.yyx)+
+      e.yxy*de(p+e.yxy)+
+      e.xxx*de(p+e.xxx)
+    );
+
+    mbDE(p,tr);
+
+    vec3 base=.5+.5*cos(
+      6.2832*(tr.w*.55+vec3(0.,.33,.67)+uT*.04)
+    );
+
+    vec3 L=normalize(vec3(.6,.8,-.4));
+
+    float diff=max(dot(n,L),0.);
+    float ao=pow(1.-steps/90.,1.6);
+    float rim=pow(1.-max(dot(n,-rd),0.),3.);
+
+    col=base*(diff*.95+.12)*ao
+      +vec3(.5,.7,1.)*rim*.5*ao
+      +pow(max(dot(reflect(-L,n),-rd),0.),24.)*.4;
+  }
+
+  return col;
+}
+
+void main(){
+  vec2 uv=(gl_FragCoord.xy-.5*uRes)/min(uRes.x,uRes.y)*2.;
+
+  vec3 c=mandel(uv);
+
+  c*=smoothstep(0.,.5,uS);
+  c*=1.-.3*dot(uv*.5,uv*.5);
+  c=1.-exp(-c*1.25);
+
+  gl_FragColor=vec4(pow(c,vec3(.4545)),1.);
+}
+</script>
+
+<script>
+
+const SCENES = [{
+  name: 'Mandelbulb',
+  code: `// fold space again and again
+for (int i = 0; i < 7; i++) {
+  r  = length(z);
+  th = acos(z.z / r) * power;
+  ph = atan(z.y, z.x) * power;
+  z  = pow(r, power) * dir(th, ph) + p;
+}`
+}];
+
+const PERIOD = 1e9;
+
+const cv = document.getElementById('c');
+const stage = document.getElementById('stage');
+const label = document.getElementById('label');
+
+const gl = cv.getContext('webgl', {
+  antialias: false
+});
+
+function sh(type, src){
+  const s = gl.createShader(type);
+  gl.shaderSource(s, src);
+  gl.compileShader(s);
+
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)){
+    console.error(gl.getShaderInfoLog(s));
+  }
+
+  return s;
+}
+
+const prog = gl.createProgram();
+
+gl.attachShader(
+  prog,
+  sh(
+    gl.VERTEX_SHADER,
+    'attribute vec2 a; void main(){ gl_Position = vec4(a, 0., 1.); }'
+  )
+);
+
+gl.attachShader(
+  prog,
+  sh(
+    gl.FRAGMENT_SHADER,
+    document.getElementById('fs').textContent
+  )
+);
+
+gl.linkProgram(prog);
+gl.useProgram(prog);
+
+const buf = gl.createBuffer();
+
+gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+
+gl.bufferData(
+  gl.ARRAY_BUFFER,
+  new Float32Array([-1, -1, 3, -1, -1, 3]),
+  gl.STATIC_DRAW
+);
+
+const aLoc = gl.getAttribLocation(prog, 'a');
+
+gl.enableVertexAttribArray(aLoc);
+
+gl.vertexAttribPointer(
+  aLoc,
+  2,
+  gl.FLOAT,
+  false,
+  0,
+  0
+);
+
+const U = n => gl.getUniformLocation(prog, n);
+
+const uRes = U('uRes');
+const uT = U('uT');
+const uS = U('uS');
+const uScene = U('uScene');
+
+function resize(){
+  const q = Math.min(devicePixelRatio || 1, 1.5) * 0.8;
+
+  cv.width = Math.max(2, stage.clientWidth * q | 0);
+  cv.height = Math.max(2, stage.clientHeight * q | 0);
+
+  gl.viewport(0, 0, cv.width, cv.height);
+}
+
+new ResizeObserver(resize).observe(stage);
+resize();
+
+let idx = 0;
+let tt = 0;
+let T = 0;
+let last = performance.now();
+let shown = -1;
+let typedLen = -1;
+
+const skip = () => {};
+
+stage.addEventListener('click', skip);
+
+addEventListener('keydown', e => {
+  if (e.key === 'ArrowRight' || e.key === ' '){
+    e.preventDefault();
+    skip();
+  }
+});
+
+function frame(now){
+  const dt = Math.min(0.05, (now - last) / 1000);
+
+  last = now;
+  T += dt;
+  tt += dt;
+
+  if (tt >= PERIOD){
+    tt = 0;
+    idx = (idx + 1) % SCENES.length;
+  }
+
+  const s = SCENES[idx];
+
+  if (shown !== idx){
+    shown = idx;
+    label.textContent = s.name;
+    typedLen = -1;
+  }
+
+  const n = Math.floor(
+    s.code.length * Math.min(1, tt / 2.2)
+  );
+
+  if (n !== typedLen){
+    typedLen = n;
+  }
+
+  gl.uniform2f(uRes, cv.width, cv.height);
+  gl.uniform1f(uT, T);
+  gl.uniform1f(uS, tt);
+  gl.uniform1f(uScene, idx);
+
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+  requestAnimationFrame(frame);
+}
+
+requestAnimationFrame(frame);
+
+</script>
+
+</body>
+</html>
